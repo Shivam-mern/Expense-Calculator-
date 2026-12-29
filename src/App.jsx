@@ -2,6 +2,7 @@ import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import './App.css';
 import { collection, addDoc, onSnapshot, query, orderBy, serverTimestamp, deleteDoc, doc } from 'firebase/firestore';
 import { db } from './firebase';
+import appIconImg from './assets/app-icon.png';
 
 // ── Category definitions ──
 const CATEGORIES = [
@@ -22,6 +23,40 @@ const CURRENCIES = [
   { code: 'GBP', symbol: '£' },
 ];
 
+// ── User key & developer detection helpers ──
+const getUserKey = (identifier) => {
+  if (!identifier) return 'guest';
+  return identifier.toLowerCase().trim().replace(/[^a-z0-9_@.-]/gi, '_');
+};
+
+const DEVELOPER_IDENTIFIERS = ['shivam', 'badesahab', 'bade_sahab', 'bade sahab', 'shivam.3574.20@gmail.com'];
+
+const isDeveloperUser = (userObj) => {
+  if (!userObj) return false;
+  const email = (userObj.email || '').toLowerCase().trim();
+  const name = (userObj.name || '').toLowerCase().trim();
+  const key = getUserKey(email || name);
+  return DEVELOPER_IDENTIFIERS.some(id => key.includes(id) || email.includes(id) || name.includes(id));
+};
+
+const getBillsCollection = (userObj) => {
+  if (isDeveloperUser(userObj)) {
+    // Developer uses the original root 'bills' collection — preserves all existing data
+    return collection(db, 'bills');
+  }
+  // Other users get their own subcollection under users/{userKey}/bills
+  const userKey = getUserKey(userObj.email || userObj.phone || userObj.name);
+  return collection(db, 'users', userKey, 'bills');
+};
+
+const getBillDocRef = (userObj, billId) => {
+  if (isDeveloperUser(userObj)) {
+    return doc(db, 'bills', billId);
+  }
+  const userKey = getUserKey(userObj.email || userObj.phone || userObj.name);
+  return doc(db, 'users', userKey, 'bills', billId);
+};
+
 const FAQ_DATA = [
   { q: 'How do I split an expense?', a: 'Tap the "+" button, enter the amount and description, select which friends to split with, pick a category, and hit Save. Each person\'s share is calculated automatically.' },
   { q: 'Can I edit an expense after saving?', a: 'Currently, expenses can be deleted and re-created. Inline editing is coming in the next update!' },
@@ -31,17 +66,40 @@ const FAQ_DATA = [
   { q: 'Can I use SplitEase offline?', a: 'Firebase supports offline persistence, so your recent data is available even without internet. Changes sync automatically when you\'re back online.' },
 ];
 
+const CONFETTI_COLORS = ['#7c3aed', '#a855f7', '#f43f5e', '#f59e0b', '#10b981', '#3b82f6', '#c084fc', '#06b6d4'];
+const CONFETTI_PIECES = Array.from({ length: 40 }, (_, i) => ({
+  id: i,
+  left: `${Math.random() * 100}%`,
+  color: CONFETTI_COLORS[i % CONFETTI_COLORS.length],
+  delay: `${Math.random() * 1.5}s`,
+  size: `${6 + Math.random() * 6}px`,
+}));
+
+const LANDING_PARTICLES = Array.from({ length: 30 }, (_, i) => ({
+  id: i,
+  left: `${Math.random() * 100}%`,
+  top: `${Math.random() * 100}%`,
+  width: `${2 + Math.random() * 4}px`,
+  height: `${2 + Math.random() * 4}px`,
+  animationDelay: `${Math.random() * 6}s`,
+  animationDuration: `${4 + Math.random() * 8}s`,
+}));
+
 export default function App() {
   // ── View & Theme ──
-  const [view, setView] = useState('login');
+  const [view, setView] = useState('welcome');
   const [user, setUser] = useState(null);
   const [toast, setToast] = useState(null);
   const [theme, setTheme] = useState(() => localStorage.getItem('splitease-theme') || 'dark');
   const [showConfetti, setShowConfetti] = useState(false);
+  const [welcomeScene, setWelcomeScene] = useState(0);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [sheetMode, setSheetMode] = useState('login');
 
   // ── Auth State ──
   const [authName, setAuthName] = useState('');
   const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
 
   // ── Data State ──
   const [friends, setFriends] = useState([]);
@@ -60,7 +118,7 @@ export default function App() {
 
   // ── Settings State ──
   const [currency, setCurrency] = useState(() => localStorage.getItem('splitease-currency') || 'INR');
-  const [monthlyBudget, setMonthlyBudget] = useState(() => localStorage.getItem('splitease-budget') || '');
+  const [monthlyBudget, setMonthlyBudget] = useState('');
   const [budgetInput, setBudgetInput] = useState('');
   const [notifications, setNotifications] = useState(true);
 
@@ -81,10 +139,11 @@ export default function App() {
     localStorage.setItem('splitease-currency', currency);
   }, [currency]);
 
-  // ── Firebase Integration ──
+  // ── Firebase Integration (user-scoped) ──
   useEffect(() => {
     if (user) {
-      const q = query(collection(db, 'bills'), orderBy('createdAt', 'desc'));
+      const userBillsCollection = getBillsCollection(user);
+      const q = query(userBillsCollection, orderBy('createdAt', 'desc'));
       const unsubscribe = onSnapshot(q, (snapshot) => {
         const billsData = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
         setBills(billsData);
@@ -94,6 +153,16 @@ export default function App() {
       return () => unsubscribe();
     }
   }, [user]);
+
+  // ── Load user-scoped friends & budget ──
+  const loadUserData = useCallback((userData) => {
+    const userKey = getUserKey(userData.email || userData.phone || userData.name);
+    const savedFriends = localStorage.getItem(`splitease_friends_${userKey}`);
+    setFriends(savedFriends ? JSON.parse(savedFriends) : []);
+    const savedBudget = localStorage.getItem(`splitease_budget_${userKey}`);
+    setMonthlyBudget(savedBudget || '');
+    setBills([]);
+  }, []);
 
   // ── Toast ──
   const showToast = useCallback((message) => {
@@ -107,23 +176,84 @@ export default function App() {
     setTimeout(() => setShowConfetti(false), 3000);
   }, []);
 
+  // ── Welcome Screen Scene Timer ──
+  useEffect(() => {
+    if (view === 'welcome') {
+      const timer = setInterval(() => {
+        setWelcomeScene((prev) => (prev + 1) % 3);
+      }, 4200);
+      return () => clearInterval(timer);
+    }
+  }, [view]);
+
+  // ── Welcome Screen Sheet Submit ──
+  const handleWelcomeSubmit = (e) => {
+    e.preventDefault();
+    const email = authEmail.trim() || '';
+    let name = authName.trim();
+    if (!name) {
+      // Derive name from email prefix or use generic
+      if (email.includes('@')) {
+        name = email.split('@')[0].replace(/[._-]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+      } else if (email) {
+        name = 'User ' + email.slice(-4);
+      } else {
+        name = 'User';
+      }
+    }
+    const userData = { name, email: email || 'user@splitease.app' };
+    loadUserData(userData);
+    setUser(userData);
+    setView('dashboard');
+    if (sheetMode === 'signup') {
+      showToast('🎉 Account created!');
+      triggerConfetti();
+    } else {
+      showToast('✨ Welcome back!');
+    }
+    setSheetOpen(false);
+    // Clear auth fields
+    setAuthName('');
+    setAuthEmail('');
+    setAuthPassword('');
+  };
+
   // ── Auth handlers ──
   const handleLogin = (e) => {
     e.preventDefault();
     if (authEmail) {
-      setUser({ name: authName || 'User', email: authEmail });
+      let name = authName.trim();
+      if (!name) {
+        const email = authEmail.trim();
+        if (email.includes('@')) {
+          name = email.split('@')[0].replace(/[._-]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+        } else {
+          name = 'User ' + email.slice(-4);
+        }
+      }
+      const userData = { name, email: authEmail.trim() };
+      loadUserData(userData);
+      setUser(userData);
       setView('dashboard');
       showToast('✨ Welcome back!');
+      setAuthName('');
+      setAuthEmail('');
+      setAuthPassword('');
     }
   };
 
   const handleRegister = (e) => {
     e.preventDefault();
     if (authName && authEmail) {
-      setUser({ name: authName, email: authEmail });
+      const userData = { name: authName.trim(), email: authEmail.trim() };
+      loadUserData(userData);
+      setUser(userData);
       setView('dashboard');
       showToast('🎉 Account created!');
       triggerConfetti();
+      setAuthName('');
+      setAuthEmail('');
+      setAuthPassword('');
     }
   };
 
@@ -172,18 +302,28 @@ export default function App() {
     setShareBillId(null);
   };
 
-  // ── Friend handlers ──
+  // ── Friend handlers (user-scoped persistence) ──
   const handleAddFriend = (e) => {
     e.preventDefault();
     if (newFriend && !friends.includes(newFriend)) {
-      setFriends([...friends, newFriend]);
+      const updatedFriends = [...friends, newFriend];
+      setFriends(updatedFriends);
+      if (user) {
+        const userKey = getUserKey(user.email || user.phone || user.name);
+        localStorage.setItem(`splitease_friends_${userKey}`, JSON.stringify(updatedFriends));
+      }
       setNewFriend('');
       showToast(`👋 ${newFriend} added!`);
     }
   };
 
   const handleRemoveFriend = (friendToRemove) => {
-    setFriends(friends.filter(f => f !== friendToRemove));
+    const updatedFriends = friends.filter(f => f !== friendToRemove);
+    setFriends(updatedFriends);
+    if (user) {
+      const userKey = getUserKey(user.email || user.phone || user.name);
+      localStorage.setItem(`splitease_friends_${userKey}`, JSON.stringify(updatedFriends));
+    }
     if (selectedFriends.includes(friendToRemove)) {
       setSelectedFriends(selectedFriends.filter(f => f !== friendToRemove));
     }
@@ -208,10 +348,13 @@ export default function App() {
         personalShare: amountPerPerson,
         splitBetween: totalPeople,
         category: selectedCategory,
+        userEmail: user?.email || '',
+        userName: user?.name || '',
         createdAt: serverTimestamp()
       };
       try {
-        await addDoc(collection(db, 'bills'), newBillData);
+        const userBillsCollection = getBillsCollection(user);
+        await addDoc(userBillsCollection, newBillData);
         setBillDesc('');
         setBillAmount('');
         setSelectedFriends([]);
@@ -228,7 +371,8 @@ export default function App() {
   const handleDeleteBill = async (billId) => {
     if (window.confirm("Delete this expense? This cannot be undone.")) {
       try {
-        await deleteDoc(doc(db, 'bills', billId));
+        const billDocRef = getBillDocRef(user, billId);
+        await deleteDoc(billDocRef);
         showToast('🗑️ Expense deleted');
       } catch (error) {
         console.error("Error deleting bill:", error);
@@ -240,7 +384,10 @@ export default function App() {
   const handleSaveBudget = () => {
     if (budgetInput && parseFloat(budgetInput) > 0) {
       setMonthlyBudget(budgetInput);
-      localStorage.setItem('splitease-budget', budgetInput);
+      if (user) {
+        const userKey = getUserKey(user.email || user.phone || user.name);
+        localStorage.setItem(`splitease_budget_${userKey}`, budgetInput);
+      }
       setBudgetInput('');
       showToast('🎯 Budget updated!');
     }
@@ -326,26 +473,18 @@ export default function App() {
   const ringOffset = ringCircumference - (budgetUsed / 100) * ringCircumference;
   const ringColor = budgetUsed > 90 ? '#f43f5e' : budgetUsed > 70 ? '#f59e0b' : '#a855f7';
 
-  // ── Confetti pieces ──
-  const confettiPieces = useMemo(() => {
-    const colors = ['#7c3aed', '#a855f7', '#f43f5e', '#f59e0b', '#10b981', '#3b82f6', '#c084fc', '#06b6d4'];
-    return Array.from({ length: 40 }, (_, i) => ({
-      id: i,
-      left: `${Math.random() * 100}%`,
-      color: colors[i % colors.length],
-      delay: `${Math.random() * 1.5}s`,
-      size: `${6 + Math.random() * 6}px`,
-    }));
-  }, []);
+  const confettiPieces = CONFETTI_PIECES;
 
   return (
     <div className="app-container" data-theme={theme}>
       {/* ── Animated Background ── */}
-      <div className="animated-bg">
-        <div className="orb orb-1"></div>
-        <div className="orb orb-2"></div>
-        <div className="orb orb-3"></div>
-      </div>
+      {view !== 'welcome' && (
+        <div className="animated-bg">
+          <div className="orb orb-1"></div>
+          <div className="orb orb-2"></div>
+          <div className="orb orb-3"></div>
+        </div>
+      )}
 
       {/* ── Toast ── */}
       {toast && <div className="toast">{toast}</div>}
@@ -369,11 +508,260 @@ export default function App() {
         </div>
       )}
 
+      {/* ════════════════ WELCOME / ONBOARDING ════════════════ */}
+      {view === 'welcome' && (
+        <div className="se-welcome-screen">
+          {/* Floating currency symbols */}
+          <span className="se-sym" style={{ left: '8%', top: '6%' }}>₹</span>
+          <span className="se-sym" style={{ right: '9%', top: '14%', animationDelay: '-3s' }}>$</span>
+          <span className="se-sym" style={{ left: '6%', top: '46%', animationDelay: '-5s' }}>€</span>
+          <span className="se-sym" style={{ right: '7%', top: '50%', animationDelay: '-2s' }}>£</span>
+
+          {/* Top Section */}
+          <div className="se-top">
+            <div className="se-ico">
+              <b />
+              <b />
+              <img src={appIconImg} alt="SplitEase" />
+            </div>
+            <div className="se-name se-hd">
+              SplitEase <span style={{ fontSize: '13px', background: '#b6f23a', color: '#030d24', padding: '3px 10px', borderRadius: '12px', verticalAlign: 'middle', fontWeight: 'bold', display: 'inline-block', marginLeft: '6px' }}>v2.1 OTA ⚡</span>
+            </div>
+          </div>
+
+          {/* Interactive animated stage */}
+          <div className="se-stage" aria-hidden="true">
+            {/* Scene 1: Add every bill */}
+            <div className={`se-scn ${welcomeScene === 0 ? 'on' : ''}`}>
+              <div className="se-cap">Add every bill</div>
+              <div className="se-card">
+                <div className="se-row"><span>Pizza night</span><b>₹480</b></div>
+                <div className="se-row"><span>Cab home</span><b>₹320</b></div>
+                <div className="se-row"><span>Movie tickets</span><b>₹600</b></div>
+                <div className="se-tot"><span>You spent</span><b>₹1,400</b></div>
+              </div>
+            </div>
+
+            {/* Scene 2: Split with friends */}
+            <div className={`se-scn ${welcomeScene === 1 ? 'on' : ''}`}>
+              <div className="se-cap">Split with friends</div>
+              <div className="se-fg">
+                <div className="se-fr" style={{ '--i': 0 }}>
+                  <div className="se-av" style={{ '--c': '#3de0ff' }}>A</div>
+                  Aarav<b>₹350</b>
+                </div>
+                <div className="se-fr" style={{ '--i': 1 }}>
+                  <div className="se-av" style={{ '--c': '#b6f23a' }}>M</div>
+                  Mia<b>₹350</b>
+                </div>
+                <div className="se-fr" style={{ '--i': 2 }}>
+                  <div className="se-av" style={{ '--c': '#ffd166' }}>R</div>
+                  Riya<b>₹350</b>
+                </div>
+                <div className="se-fr" style={{ '--i': 3 }}>
+                  <div className="se-av" style={{ '--c': '#ff9ec4' }}>Y</div>
+                  You<b>₹350</b>
+                </div>
+              </div>
+            </div>
+
+            {/* Scene 3: Send on WhatsApp */}
+            <div className={`se-scn ${welcomeScene === 2 ? 'on' : ''}`}>
+              <div className="se-cap">Send on WhatsApp</div>
+              <div className="se-wa">
+                <div className="se-m out">
+                  Your share for Pizza night is ₹350<u>✓✓</u>
+                </div>
+                <div className="se-m in">Paid! 🙌</div>
+              </div>
+            </div>
+          </div>
+
+          {/* Pagination dots */}
+          <div className="se-pg" id="pg">
+            {[0, 1, 2].map((idx) => (
+              <i
+                key={idx}
+                className={welcomeScene === idx ? 'a' : ''}
+                onClick={() => setWelcomeScene(idx)}
+                style={{ cursor: 'pointer' }}
+                title={`Slide ${idx + 1}`}
+              />
+            ))}
+          </div>
+
+          {/* Bottom call-to-actions */}
+          <div className="se-bottom">
+            <div>
+              <h1 className="se-hd">Split bills.<br />Keep friends.</h1>
+            </div>
+            <button
+              className="se-btn"
+              onClick={() => { setSheetMode('login'); setSheetOpen(true); }}
+            >
+              Log in
+            </button>
+            <button
+              className="se-btn alt"
+              onClick={() => { setSheetMode('signup'); setSheetOpen(true); }}
+            >
+              Create account
+            </button>
+            <div className="se-fine">By continuing you agree to our Terms and Privacy Policy</div>
+          </div>
+
+          {/* Bottom Sheet Drawer & Backdrop */}
+          <div
+            className={`se-shade ${sheetOpen ? 'on' : ''}`}
+            onClick={() => setSheetOpen(false)}
+          />
+          <div
+            className={`se-sheet ${sheetOpen ? 'on' : ''}`}
+            role="dialog"
+            aria-label={sheetMode === 'signup' ? 'Create your account' : 'Welcome back'}
+          >
+            <div className="se-grip" />
+            <h2 className="se-hd">
+              {sheetMode === 'signup' ? 'Create your account' : 'Welcome back'}
+            </h2>
+            <form onSubmit={handleWelcomeSubmit} className="se-sheet-form">
+              {sheetMode === 'signup' && (
+                <label>
+                  Full name
+                  <input
+                    id="welcome-nm"
+                    value={authName}
+                    onChange={(e) => setAuthName(e.target.value)}
+                    placeholder="Your name (e.g. Aarav Sharma)"
+                    autoComplete="name"
+                    required
+                  />
+                </label>
+              )}
+              <label>
+                Phone or email
+                <input
+                  id="welcome-em"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  placeholder="you@college.edu or 9876543210"
+                  autoComplete="username"
+                  required
+                />
+              </label>
+              <label>
+                Password
+                <input
+                  id="welcome-pw"
+                  type="password"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  placeholder="Enter password"
+                  autoComplete={sheetMode === 'signup' ? 'new-password' : 'current-password'}
+                  required
+                />
+              </label>
+              <button type="submit" className="se-btn" style={{ marginTop: '4px' }}>
+                {sheetMode === 'signup' ? 'Create account' : 'Log in'}
+              </button>
+            </form>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '2px' }}>
+              <button
+                type="button"
+                className="se-lnk"
+                onClick={() => setSheetMode(sheetMode === 'signup' ? 'login' : 'signup')}
+              >
+                {sheetMode === 'signup' ? 'Already have an account? Log in' : "New to SplitEase? Create account"}
+              </button>
+              <button
+                type="button"
+                className="se-lnk"
+                onClick={() => setSheetOpen(false)}
+                style={{ opacity: 0.8 }}
+              >
+                Back
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ════════════════ CINEMATIC LANDING ════════════════ */}
+      {view === 'landing' && (
+        <div className="landing-container">
+          {/* Particle field */}
+          <div className="landing-particles">
+            {LANDING_PARTICLES.map((particle) => (
+              <div
+                key={particle.id}
+                className="landing-particle"
+                style={{
+                  left: particle.left,
+                  top: particle.top,
+                  width: particle.width,
+                  height: particle.height,
+                  animationDelay: particle.animationDelay,
+                  animationDuration: particle.animationDuration,
+                }}
+              />
+            ))}
+          </div>
+
+          {/* Cinematic glow rings */}
+          <div className="landing-glow-ring ring-1" />
+          <div className="landing-glow-ring ring-2" />
+          <div className="landing-glow-ring ring-3" />
+
+          {/* Hero content */}
+          <div className="landing-hero">
+            <div className="landing-icon-wrapper">
+              <div className="landing-icon-glow" />
+              <img src={appIconImg} alt="SplitEase" className="landing-icon-img" />
+            </div>
+
+            <h1 className="landing-title">
+              <span className="landing-title-line">Split</span>
+              <span className="landing-title-line accent">Ease</span>
+            </h1>
+
+            <p className="landing-tagline">Split smarter. Settle faster. Save more.</p>
+
+            <div className="landing-features">
+              <div className="landing-feature">
+                <span className="landing-feature-icon">💸</span>
+                <span>Smart Bill Splitting</span>
+              </div>
+              <div className="landing-feature">
+                <span className="landing-feature-icon">📊</span>
+                <span>Real-time Analytics</span>
+              </div>
+              <div className="landing-feature">
+                <span className="landing-feature-icon">👥</span>
+                <span>Group Management</span>
+              </div>
+            </div>
+          </div>
+
+          {/* CTA Buttons */}
+          <div className="landing-cta">
+            <button className="landing-btn-primary" onClick={() => setView('register')}>
+              <span className="landing-btn-shine" />
+              Get Started — It's Free
+            </button>
+            <button className="landing-btn-secondary" onClick={() => setView('login')}>
+              I already have an account
+            </button>
+          </div>
+
+          <p className="landing-footer">✨ Trusted by thousands of smart splitters</p>
+        </div>
+      )}
+
       {/* ════════════════ LOGIN ════════════════ */}
       {view === 'login' && (
         <div className="auth-container">
           <div className="app-logo">
-            <div className="app-icon">SE</div>
+            <img src={appIconImg} alt="SplitEase" className="app-icon-img" />
             <span className="app-logo-text">SplitEase</span>
           </div>
           <h2>Welcome back</h2>
@@ -409,7 +797,7 @@ export default function App() {
       {view === 'register' && (
         <div className="auth-container">
           <div className="app-logo">
-            <div className="app-icon">SE</div>
+            <img src={appIconImg} alt="SplitEase" className="app-icon-img" />
             <span className="app-logo-text">SplitEase</span>
           </div>
           <h2>Create Account</h2>
@@ -437,8 +825,10 @@ export default function App() {
           <div className="content-area">
             <div className="top-header">
               <div className="header-left">
-                <h1>SplitEase</h1>
-                <p className="greeting">Good {new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}, {'BADE SAHAB'} 👋</p>
+                <h1>
+                  SplitEase <span style={{ fontSize: '12px', background: '#22c55e', color: '#ffffff', padding: '3px 8px', borderRadius: '12px', verticalAlign: 'middle', fontWeight: 'bold', display: 'inline-block', marginLeft: '6px' }}>v2.1 OTA 🚀</span>
+                </h1>
+                <p className="greeting">Good {new Date().getHours() < 12 ? 'morning' : new Date().getHours() < 18 ? 'afternoon' : 'evening'}, {user?.name || 'Friend'} 👋</p>
               </div>
               <div className="header-right">
                 <button className="notification-btn" title="Notifications">🔔<span className="notification-dot"></span></button>
@@ -1018,7 +1408,10 @@ export default function App() {
             <button className="danger-btn" onClick={() => {
               if (window.confirm('Clear your monthly budget setting?')) {
                 setMonthlyBudget('');
-                localStorage.removeItem('splitease-budget');
+                if (user) {
+                  const userKey = getUserKey(user.email || user.phone || user.name);
+                  localStorage.removeItem(`splitease_budget_${userKey}`);
+                }
                 showToast('Budget cleared');
               }
             }}>
@@ -1158,7 +1551,7 @@ export default function App() {
               </div>
             </div>
 
-            <button className="logout-btn" onClick={() => { setUser(null); setView('login'); setFriends([]); }}>
+            <button className="logout-btn" onClick={() => { setUser(null); setView('welcome'); setFriends([]); setBills([]); setMonthlyBudget(''); }}>
               Sign Out
             </button>
           </div>

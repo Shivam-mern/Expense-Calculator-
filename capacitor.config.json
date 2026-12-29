@@ -1,6 +1,12 @@
 {
-  "appId": "com.Shivam.splitease",
-  "appName": "expense-calculator",
+  "appId": "com.splitease.splitease",
+  "appName": " SplitEase",
   "webDir": "dist",
-  "bundledWebRuntime": false
+  "bundledWebRuntime": false,
+  "plugins": {
+    "CapacitorUpdater": {
+      "autoUpdate": true,
+      "resetWhenUpdate": false
+    }
+  }
 }
